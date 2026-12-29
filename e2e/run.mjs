@@ -54,6 +54,7 @@ async function main() {
 
 	let ledger = null;
 	let n8n = null;
+	let cleanupN8n = null;
 	let cleaning = false;
 
 	async function shutdown(signal) {
@@ -63,6 +64,7 @@ async function main() {
 			console.error(`\n[e2e] Received ${signal}, cleaning up...`);
 		}
 		try {
+			cleanupN8n?.();
 			n8n?.cleanup();
 		} catch {
 			// Best effort cleanup.
@@ -73,7 +75,7 @@ async function main() {
 			// Best effort cleanup.
 		}
 		if (signal) {
-			process.exit(130);
+			process.exit(signal === 'SIGTERM' ? 143 : 130);
 		}
 	}
 
@@ -90,7 +92,13 @@ async function main() {
 		ledger = await startLedger();
 		console.log(`[e2e] Ledger listening on ${ledger.localUrl} (container URL: ${ledger.dockerUrl})`);
 
-		n8n = await startN8n({ image: opts.image, keep: opts.keep });
+		n8n = await startN8n({
+			image: opts.image,
+			keep: opts.keep,
+			onCleanup: (fn) => {
+				cleanupN8n = fn;
+			},
+		});
 		console.log(`[e2e] n8n ready at ${n8n.baseUrl} (container: ${n8n.containerName})`);
 
 		const resources = await createSharedResources(n8n, ledger);

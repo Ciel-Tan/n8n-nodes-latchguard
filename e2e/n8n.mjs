@@ -152,8 +152,7 @@ function unpackPackageTgz(tgzPath, destDir) {
 	}
 }
 
-function packAndUnpackExtension() {
-	const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'lg-n8n-e2e-'));
+function packAndUnpackExtension(tmpDir) {
 	const packDir = path.join(tmpDir, 'pack');
 	const customDir = path.join(tmpDir, 'custom');
 	const pkgDir = path.join(customDir, 'n8n-nodes-latchguard');
@@ -266,11 +265,11 @@ export function parseFlatted(raw) {
 export async function startN8n(options = {}) {
 	const image = options.image ?? DEFAULT_IMAGE;
 	const keep = Boolean(options.keep);
+	const onCleanup = typeof options.onCleanup === 'function' ? options.onCleanup : undefined;
 
 	ensureDockerAvailable();
-	const { tmpDir, customDir } = packAndUnpackExtension();
+	const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'lg-n8n-e2e-'));
 	const containerName = `lg-n8n-e2e-${randomBytes(4).toString('hex')}`;
-	let started = false;
 	let cleanedUp = false;
 	let baseUrl = '';
 	let authCookie = '';
@@ -282,9 +281,7 @@ export async function startN8n(options = {}) {
 			console.log(`[e2e] --keep set; leaving container ${containerName} and ${tmpDir}`);
 			return;
 		}
-		if (started) {
-			runDocker(['rm', '-f', containerName], { allowFailure: true });
-		}
+		runDocker(['rm', '-f', containerName], { allowFailure: true });
 		try {
 			rmSync(tmpDir, { recursive: true, force: true });
 		} catch {
@@ -292,7 +289,10 @@ export async function startN8n(options = {}) {
 		}
 	}
 
+	onCleanup?.(cleanup);
+
 	try {
+		const { customDir } = packAndUnpackExtension(tmpDir);
 		runDocker([
 			'run',
 			'-d',
@@ -318,7 +318,6 @@ export async function startN8n(options = {}) {
 			'N8N_SECURE_COOKIE=false',
 			image,
 		]);
-		started = true;
 
 		function resolveHostPort() {
 			const portRes = runDocker(['port', containerName, '5678/tcp']);
