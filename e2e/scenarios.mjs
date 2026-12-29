@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function sleep(ms) {
 	return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1360,6 +1365,189 @@ export const SCENARIOS = [
 			assert.match(content, /sub-workflow failed/i);
 
 			return { pay: { [key]: ledger.payCount(key) } };
+		},
+	},
+
+	{
+		name: 'examples',
+		description: 'Import all four examples/*.json, run both flows including errors, verify zero sub-workflow executions',
+		async run({ n8n, ledger, resources }) {
+			function adaptExample(filename, { childWorkflowId } = {}) {
+				const raw = readFileSync(path.join(repoRoot, 'examples', filename), 'utf8');
+				const wf = JSON.parse(raw);
+				let webhookPath = null;
+				let chatWebhookId = null;
+
+				for (const node of wf.nodes) {
+					if (!node.id) {
+						node.id = randomUUID();
+					}
+					if (node.type === 'n8n-nodes-latchguard.latchGuard') {
+						node.type = 'CUSTOM.latchGuard';
+						node.credentials = {
+							latchGuardApi: { id: resources.lgCred.id, name: resources.lgCred.name },
+						};
+						if (childWorkflowId) {
+							node.parameters.workflowId = { __rl: true, value: childWorkflowId, mode: 'id' };
+						}
+					} else if (node.type === 'n8n-nodes-latchguard.latchGuardTool') {
+						node.type = 'CUSTOM.latchGuardTool';
+						node.credentials = {
+							latchGuardApi: { id: resources.lgCred.id, name: resources.lgCred.name },
+						};
+						if (childWorkflowId) {
+							node.parameters.workflowId = { __rl: true, value: childWorkflowId, mode: 'id' };
+						}
+					} else if (node.type === '@n8n/n8n-nodes-langchain.lmChatOpenAi') {
+						node.credentials = {
+							openAiApi: { id: resources.openAiCred.id, name: resources.openAiCred.name },
+						};
+					} else if (node.type === 'n8n-nodes-base.httpRequest') {
+						if (typeof node.parameters?.url === 'string' && node.parameters.url.startsWith('https://example.com/')) {
+							node.parameters.url = `${ledger.dockerUrl}/pay`;
+						}
+					} else if (node.type === 'n8n-nodes-base.webhook') {
+						if (!node.webhookId) {
+							node.webhookId = randomUUID();
+						}
+						webhookPath = node.parameters?.path;
+					} else if (node.type === '@n8n/n8n-nodes-langchain.chatTrigger') {
+						if (!node.webhookId) {
+							node.webhookId = randomUUID();
+						}
+						chatWebhookId = node.webhookId;
+						node.parameters = {
+							...node.parameters,
+							public: true,
+							mode: 'webhook',
+							options: {
+								...(node.parameters?.options ?? {}),
+								responseMode: 'lastNode',
+							},
+						};
+					}
+				}
+
+				return { wf, webhookPath, chatWebhookId };
+			}
+
+			// 1. Import and activate both sub-workflows first.
+			const chargeOrder = await n8n.createWorkflow(adaptExample('charge-order.json').wf);
+			await n8n.activateWorkflow(chargeOrder.id, chargeOrder.versionId);
+
+			const refundOrder = await n8n.createWorkflow(adaptExample('refund-order.json').wf);
+			await n8n.activateWorkflow(refundOrder.id, refundOrder.versionId);
+
+			// 2. Import and activate both main workflows wired to their sub-workflows.
+			const chargeOnceAdapted = adaptExample('charge-once.json', { childWorkflowId: chargeOrder.id });
+			const chargeOnce = await n8n.createWorkflow(chargeOnceAdapted.wf);
+			await n8n.activateWorkflow(chargeOnce.id, chargeOnce.versionId);
+
+			const refundToolAdapted = adaptExample('refund-tool.json', { childWorkflowId: refundOrder.id });
+			const refundTool = await n8n.createWorkflow(refundToolAdapted.wf);
+			await n8n.activateWorkflow(refundTool.id, refundTool.versionId);
+
+			// 3. Run charge-once: success, duplicate replay, and failing action.
+			const chargeOkKey = 'ex-charge-ok-1';
+			const chargePayload = {
+				order_id: chargeOkKey,
+				amount: '49.00',
+				customer_email: 'buyer@example.com',
+			};
+
+			const chargeBefore1 = new Set((await n8n.listExecutions(chargeOnce.id, 50)).map((e) => String(e.id)));
+			const chargeRes1 = await n8n.triggerWebhook(chargeOnceAdapted.webhookPath, chargePayload);
+			assert.equal(chargeRes1.status, 200, `charge-once run 1 failed: ${chargeRes1.status} ${chargeRes1.text}`);
+			assert.equal(chargeRes1.json?.paid, true);
+			assert.equal(chargeRes1.json?.latchguard?.replayed, false);
+			const chargeExec1 = await n8n.waitForNewExecution(chargeOnce.id, chargeBefore1, 30_000);
+			assert.equal(chargeExec1.status, 'success', `charge-once exec 1 failed: ${getExecutionErrorText(chargeExec1)}`);
+
+			const chargeBefore2 = new Set((await n8n.listExecutions(chargeOnce.id, 50)).map((e) => String(e.id)));
+			const chargeRes2 = await n8n.triggerWebhook(chargeOnceAdapted.webhookPath, chargePayload);
+			assert.equal(chargeRes2.status, 200, `charge-once run 2 failed: ${chargeRes2.status} ${chargeRes2.text}`);
+			assert.equal(chargeRes2.json?.paid, true);
+			assert.equal(chargeRes2.json?.latchguard?.replayed, true);
+			const chargeExec2 = await n8n.waitForNewExecution(chargeOnce.id, chargeBefore2, 30_000);
+			assert.equal(chargeExec2.status, 'success', `charge-once exec 2 failed: ${getExecutionErrorText(chargeExec2)}`);
+			assert.equal(ledger.payCount(chargeOkKey), 1);
+
+			const chargeBadKey = 'bad-ex-charge-1';
+			const chargeBeforeBad = new Set((await n8n.listExecutions(chargeOnce.id, 50)).map((e) => String(e.id)));
+			await n8n.triggerWebhook(chargeOnceAdapted.webhookPath, {
+				order_id: chargeBadKey,
+				amount: '49.00',
+				customer_email: 'buyer@example.com',
+			});
+			const chargeBadExec = await n8n.waitForNewExecution(chargeOnce.id, chargeBeforeBad, 30_000);
+			assert.equal(chargeBadExec.status, 'error', 'Expected failing charge-once execution to end in error');
+			assert.equal(ledger.payCount(chargeBadKey), 1);
+
+			// 4. Run refund-tool via Chat Trigger: success, duplicate replay, and failing action.
+			const chatPath = `${refundToolAdapted.chatWebhookId}/chat`;
+			const refundOkKey = 'ex-refund-ok-1';
+			ledger.clearLlmToolResults();
+
+			const refundExec1 = await runWebhookAndWait(n8n, refundTool, chatPath, {
+				chatInput: JSON.stringify({ key: refundOkKey }),
+				sessionId: 'ex-session-1',
+			});
+			assert.equal(refundExec1.status, 'success', `refund-tool run 1 failed: ${getExecutionErrorText(refundExec1)}`);
+
+			const refundExec2 = await runWebhookAndWait(n8n, refundTool, chatPath, {
+				chatInput: JSON.stringify({ key: refundOkKey }),
+				sessionId: 'ex-session-2',
+			});
+			assert.equal(refundExec2.status, 'success', `refund-tool run 2 failed: ${getExecutionErrorText(refundExec2)}`);
+			assert.equal(ledger.payCount(refundOkKey), 1);
+
+			const okToolResults = ledger.getLlmToolResults();
+			assert.equal(okToolResults.length, 2, `Expected 2 refund tool results, got ${okToolResults.length}`);
+			assert.match(okToolResults[0].content, /"replayed"\s*:\s*false/);
+			assert.match(okToolResults[1].content, /"replayed"\s*:\s*true/);
+
+			const refundBadKey = 'bad-ex-refund-1';
+			ledger.clearLlmToolResults();
+			const refundBadExec = await runWebhookAndWait(n8n, refundTool, chatPath, {
+				chatInput: JSON.stringify({ key: refundBadKey }),
+				sessionId: 'ex-session-3',
+			});
+			assert.equal(
+				refundBadExec.status,
+				'success',
+				`refund-tool error run should finish cleanly via On Error: Continue: ${getExecutionErrorText(refundBadExec)}`,
+			);
+			assert.equal(ledger.payCount(refundBadKey), 1);
+			const badToolResults = ledger.getLlmToolResults();
+			assert.equal(badToolResults.length, 1);
+			assert.match(badToolResults[0].content, /sub-workflow failed/i);
+
+			// 5. Sub-workflows must have ZERO saved executions (neither success nor error).
+			const chargeOrderExecs = await n8n.listExecutions(chargeOrder.id, 50);
+			const refundOrderExecs = await n8n.listExecutions(refundOrder.id, 50);
+			assert.equal(
+				chargeOrderExecs.length,
+				0,
+				`Expected 0 executions for charge-order sub-workflow, found ${chargeOrderExecs.length}`,
+			);
+			assert.equal(
+				refundOrderExecs.length,
+				0,
+				`Expected 0 executions for refund-order sub-workflow, found ${refundOrderExecs.length}`,
+			);
+
+			return {
+				pay: {
+					[chargeOkKey]: ledger.payCount(chargeOkKey),
+					[chargeBadKey]: ledger.payCount(chargeBadKey),
+					[refundOkKey]: ledger.payCount(refundOkKey),
+					[refundBadKey]: ledger.payCount(refundBadKey),
+				},
+				subWorkflowExecutions: {
+					chargeOrder: chargeOrderExecs.length,
+					refundOrder: refundOrderExecs.length,
+				},
+			};
 		},
 	},
 ];

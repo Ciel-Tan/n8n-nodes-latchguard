@@ -1,0 +1,104 @@
+{
+	"name": "Refund assistant (LatchGuard AI Agent tool example)",
+	"nodes": [
+		{
+			"name": "When chat message received",
+			"type": "@n8n/n8n-nodes-langchain.chatTrigger",
+			"typeVersion": 1.1,
+			"position": [0, 0],
+			"parameters": {
+				"options": {}
+			}
+		},
+		{
+			"name": "AI Agent",
+			"type": "@n8n/n8n-nodes-langchain.agent",
+			"typeVersion": 1.7,
+			"position": [280, 0],
+			"parameters": {
+				"options": {}
+			}
+		},
+		{
+			"name": "OpenAI Chat Model",
+			"type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+			"typeVersion": 1.2,
+			"position": [180, 240],
+			"parameters": {
+				"model": {
+					"__rl": true,
+					"mode": "id",
+					"value": "gpt-4o-mini"
+				},
+				"options": {}
+			}
+		},
+		{
+			"name": "Refund Order Tool",
+			"type": "n8n-nodes-latchguard.latchGuardTool",
+			"typeVersion": 1,
+			"position": [440, 240],
+			"onError": "continueRegularOutput",
+			"retryOnFail": false,
+			"parameters": {
+				"operation": "runOnce",
+				"action": "refund_order",
+				"key": "={{ $fromAI('key', 'Order ID to refund', 'string') }}",
+				"workflowId": {
+					"__rl": true,
+					"value": "",
+					"mode": "list"
+				},
+				"details": {
+					"items": [
+						{
+							"name": "reason",
+							"value": "={{ $fromAI('reason', 'Reason for the refund', 'string') }}"
+						}
+					]
+				},
+				"options": {
+					"effect": "payment"
+				}
+			}
+		}
+	],
+	"connections": {
+		"When chat message received": {
+			"main": [
+				[
+					{
+						"node": "AI Agent",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"OpenAI Chat Model": {
+			"ai_languageModel": [
+				[
+					{
+						"node": "AI Agent",
+						"type": "ai_languageModel",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Refund Order Tool": {
+			"ai_tool": [
+				[
+					{
+						"node": "AI Agent",
+						"type": "ai_tool",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"settings": {
+		"executionOrder": "v1"
+	}
+}
