@@ -78,8 +78,12 @@ test('npm pack dry-run includes only expected distribution files', () => {
 		'dist/nodes/LatchGuard/LatchGuard.node.json',
 		'dist/nodes/LatchGuard/api.d.ts',
 		'dist/nodes/LatchGuard/api.js',
+		'dist/nodes/LatchGuard/guard.d.ts',
+		'dist/nodes/LatchGuard/guard.js',
 		'dist/nodes/LatchGuard/latchguard.dark.svg',
 		'dist/nodes/LatchGuard/latchguard.svg',
+		'dist/nodes/LatchGuard/messages.d.ts',
+		'dist/nodes/LatchGuard/messages.js',
 		'dist/package.json',
 		'package.json',
 	].sort();
