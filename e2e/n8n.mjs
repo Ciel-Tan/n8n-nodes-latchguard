@@ -16,7 +16,13 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DEFAULT_IMAGE = 'n8nio/n8n:2.49.9';
+const IMAGE_REPO = 'n8nio/n8n';
+const DEFAULT_IMAGE = `${IMAGE_REPO}:2.49.9`;
+
+function resolveImage(raw) {
+	if (!raw) return DEFAULT_IMAGE;
+	return raw.includes('/') || raw.includes(':') ? raw : `${IMAGE_REPO}:${raw}`;
+}
 
 const OWNER = {
 	email: 'e2e@example.com',
@@ -263,7 +269,7 @@ export function parseFlatted(raw) {
 }
 
 export async function startN8n(options = {}) {
-	const image = options.image ?? DEFAULT_IMAGE;
+	const image = resolveImage(options.image);
 	const keep = Boolean(options.keep);
 	const onCleanup = typeof options.onCleanup === 'function' ? options.onCleanup : undefined;
 
