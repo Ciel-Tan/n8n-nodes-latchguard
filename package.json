@@ -1,0 +1,58 @@
+{
+	"name": "n8n-nodes-latchguard",
+	"version": "0.0.1",
+	"description": "Run an action once per key: no duplicate charges or emails when a workflow is retried.",
+	"license": "MIT",
+	"homepage": "https://latchguard.appswharf.com",
+	"keywords": [
+		"n8n-community-node-package",
+		"idempotency",
+		"human-in-the-loop",
+		"ai-agents"
+	],
+	"author": {
+		"name": "Cieltan",
+		"email": "support@appswharf.com"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Ciel-Tan/n8n-nodes-latchguard.git"
+	},
+	"scripts": {
+		"build": "n8n-node build",
+		"build:watch": "tsc --watch",
+		"dev": "n8n-node dev",
+		"lint": "n8n-node lint",
+		"lint:fix": "n8n-node lint --fix",
+		"release": "n8n-node release",
+		"prepublishOnly": "n8n-node prerelease",
+		"test": "node --test test/*.test.mjs",
+		"e2e": "node e2e/run.mjs"
+	},
+	"files": [
+		"dist",
+		"!dist/**/*.map",
+		"!dist/tsconfig.tsbuildinfo"
+	],
+	"n8n": {
+		"n8nNodesApiVersion": 1,
+		"strict": true,
+		"credentials": [
+			"dist/credentials/LatchGuardApi.credentials.js"
+		],
+		"nodes": [
+			"dist/nodes/LatchGuard/LatchGuard.node.js"
+		]
+	},
+	"devDependencies": {
+		"@n8n/node-cli": "1.7.4",
+		"eslint": "9.32.0",
+		"n8n-workflow": "3.7.3",
+		"prettier": "3.6.2",
+		"release-it": "21.1.0",
+		"typescript": "5.9.2"
+	},
+	"peerDependencies": {
+		"n8n-workflow": "*"
+	}
+}

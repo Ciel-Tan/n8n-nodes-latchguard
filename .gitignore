@@ -1,0 +1,8 @@
+dist
+node_modules
+.claude/
+.agents/
+.cursor/
+graft/
+.trail/
+.superpowers/
