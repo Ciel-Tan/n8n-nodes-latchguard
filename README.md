@@ -101,7 +101,7 @@ Enable **Require Approval** under **Options** on the LatchGuard node, or configu
 - **Batch approvals:** Items that need approval are set aside while other items run, so every approval request in the batch opens together and shares one wait deadline. Output items keep their original input order.
 - **Approving after timeout:** If the wait window expires before anyone responds, approve the request in LatchGuard and click **Retry** on the **main workflow**. An approved request remains claimable for your LatchGuard project's approval window (1 hour default, up to 24 hours, measured from the time it was approved).
 - **Context for reviewers:** Add key/value pairs under **Details** (such as `amount`, `currency`, or `customer_email`) so reviewers can inspect what they are approving. They see the Action Name, the Key and the Details, not the rest of the item, so put the amount and the recipient there and have the sub-workflow read them from `$json.latchguard.details`. Then what runs is what was approved.
-- **Per item:** **Require Approval** accepts an expression, for example `={{ $json.amount > 100 }}`. It must give true or false for every item; an item where it gives nothing fails without running.
+- **Per item:** **Require Approval** accepts an expression, for example `={{ $json.amount > 0 && $json.amount <= 100 ? false : true }}`. Written this way, an item whose amount is missing or not a number waits for a person too; `$json.amount > 100` would let it run. The expression must give true or false for every item; an item where it gives nothing fails without running.
 
 ## Use it as an AI Agent tool
 

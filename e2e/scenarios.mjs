@@ -1384,7 +1384,7 @@ export const SCENARIOS = [
 
 	{
 		name: 'per-item-approval',
-		description: 'Require Approval as an expression: the large payment of a batch waits, the small one runs',
+		description: 'Require Approval as an expression: a large or unknown amount waits, the small one runs',
 		async run({ n8n, ledger, resources }) {
 			const webhookPath = 's19-per-item';
 			const parent = await n8n.createWorkflow(
@@ -1394,7 +1394,10 @@ export const SCENARIOS = [
 					cred: resources.lgCred,
 					childWorkflowId: resources.payChild.id,
 					action: '=s19_{{ $json.type }}',
-					options: { requireApproval: '={{ $json.amount > 100 }}', approvalWaitMinutes: 0 },
+					options: {
+						requireApproval: '={{ $json.amount > 0 && $json.amount <= 100 ? false : true }}',
+						approvalWaitMinutes: 0,
+					},
 				}),
 			);
 			await n8n.activateWorkflow(parent.id, parent.versionId);
@@ -1403,22 +1406,26 @@ export const SCENARIOS = [
 				items: [
 					{ order_id: 's19-small', type: 'charge', amount: 5 },
 					{ order_id: 's19-large', type: 'charge', amount: 5000 },
+					{ order_id: 's19-missing', type: 'charge' },
 					{ order_id: 's19-small', type: 'refund', amount: 5 },
 				],
 			});
 			assert.equal(exec.status, 'error');
 			assert.match(getExecutionErrorText(exec), /waiting for approval/i);
 			assert.equal(ledger.payCount('s19-large'), 0, 'ran without its approval');
+			assert.equal(ledger.payCount('s19-missing'), 0, 'a missing amount ran without approval');
 			// The charge and the refund of one order are two actions.
 			assert.equal(ledger.payCount('s19-small'), 2);
 
 			assert.equal(ledger.approve('s19-large'), true);
+			assert.equal(ledger.approve('s19-missing'), true);
 			const retried = await retryAndWait(n8n, parent.id, exec.id);
 			assert.equal(retried.status, 'success', getExecutionErrorText(retried));
 			assert.equal(ledger.payCount('s19-large'), 1);
+			assert.equal(ledger.payCount('s19-missing'), 1);
 			assert.equal(ledger.payCount('s19-small'), 2);
 
-			return { pay: { 's19-small': 2, 's19-large': 1 } };
+			return { pay: { 's19-small': 2, 's19-large': 1, 's19-missing': 1 } };
 		},
 	},
 
