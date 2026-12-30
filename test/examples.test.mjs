@@ -114,8 +114,8 @@ test('sub-workflow examples disable execution saving and configure idempotent HT
 		assert.ok(idemHeader, `${filename}: missing Idempotency-Key header`);
 		assert.match(
 			String(idemHeader.value),
-			/\$json\.latchguard\.key/,
-			`${filename}: Idempotency-Key must reference $json.latchguard.key`,
+			/^=(charge|refund)_order:\{\{ \$json\.latchguard\.key \}\}$/,
+			`${filename}: a charge and a refund of one order need different Idempotency-Keys`,
 		);
 
 		assert.match(
@@ -188,6 +188,11 @@ test('refund-tool.json wires Chat Trigger -> AI Agent with OpenAI model and Latc
 		String(lgTool.parameters?.key ?? ''),
 		/\$fromAI\(/,
 		'refund-tool.json: LatchGuard tool key should use $fromAI(...)',
+	);
+	assert.doesNotMatch(
+		JSON.stringify(lgTool.parameters?.details ?? {}),
+		/\$fromAI/,
+		'refund-tool.json: Details that a model words anew each time would block the same refund',
 	);
 
 	assert.ok(

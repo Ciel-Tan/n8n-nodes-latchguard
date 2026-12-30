@@ -24,7 +24,7 @@
 					"parameters": [
 						{
 							"name": "Idempotency-Key",
-							"value": "={{ $json.latchguard.key }}"
+							"value": "=refund_order:{{ $json.latchguard.key }}"
 						}
 					]
 				},

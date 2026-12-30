@@ -10,6 +10,9 @@ type MessageTemplate = {
 	description: string;
 };
 
+const UNREPORTED =
+	'LatchGuard did not receive this report, so the Key stays held. Once it appears under Needs you in LatchGuard, answer that it did not happen, then retry this workflow.';
+
 const MESSAGES: Readonly<Record<string, MessageTemplate>> = {
 	ERR_UNAUTHORIZED: {
 		message: 'LatchGuard rejected the API key.',
@@ -17,11 +20,13 @@ const MESSAGES: Readonly<Record<string, MessageTemplate>> = {
 	},
 	ERR_FORBIDDEN: {
 		message: 'This API key does not have permission for this request.',
-		description: 'Check the project permissions for your LatchGuard API key and retry this workflow.',
+		description:
+			'Check the project permissions for your LatchGuard API key and retry this workflow.',
 	},
 	ERR_VALIDATION: {
 		message: 'LatchGuard rejected the request parameters.',
-		description: 'Check Action Name, Key, Details, and Options on this node, then retry this workflow.',
+		description:
+			'Check Action Name, Key, Details, and Options on this node, then retry this workflow.',
 	},
 	ERR_REQUEST_IN_FLIGHT: {
 		message: 'Another execution is currently running this Key.',
@@ -30,20 +35,22 @@ const MESSAGES: Readonly<Record<string, MessageTemplate>> = {
 	ERR_IDEMPOTENCY_CONFLICT: {
 		message: 'This Key was already used with different Details.',
 		description:
-			'Keep the exact same Details when retrying an existing Key, or use a new Key for a different action.',
+			'The sub-workflow was not run. Send the same Details each time for one Key, and leave out values that change between attempts.',
 	},
 	ERR_LOOP_DETECTED: {
-		message: 'The same action was called too many times in one execution.',
+		message: 'LatchGuard stopped this execution as a loop.',
 		description:
-			'LatchGuard stopped this run to prevent a loop. Turn off Retry On Fail on this node and check your workflow logic.',
+			'One action was called too many times, or the execution passed Max Steps per Execution. Check the workflow for a loop, turn off Retry On Fail on this node, and raise Max Steps for a large batch.',
 	},
 	ERR_BUDGET_EXCEEDED: {
 		message: 'The LatchGuard budget limit was reached.',
-		description: 'Increase the budget or wait for it to reset in LatchGuard, then retry this workflow.',
+		description:
+			'Increase the budget or wait for it to reset in LatchGuard, then retry this workflow.',
 	},
 	ERR_QUOTA_EXCEEDED: {
 		message: 'The LatchGuard action quota was reached.',
-		description: 'Wait for your quota to reset or upgrade your plan in LatchGuard, then retry this workflow.',
+		description:
+			'Wait for your quota to reset or upgrade your plan in LatchGuard, then retry this workflow.',
 	},
 	ERR_POLICY_DENIED: {
 		message: 'A LatchGuard policy denied this action.',
@@ -52,12 +59,12 @@ const MESSAGES: Readonly<Record<string, MessageTemplate>> = {
 	ERR_ACTION_REJECTED: {
 		message: 'This action was rejected or its approval request expired.',
 		description:
-			'This Key remains held until the ledger forgets it. To run the action again, you must use a new Key.',
+			'The sub-workflow was not run, and this Key stays closed until LatchGuard forgets it. If the decision changes, a person can start the action again with a new Key.',
 	},
 	ERR_APPROVAL_UNAVAILABLE: {
-		message: 'Approval is required, but approval is not available for this project.',
+		message: 'LatchGuard could not open an approval request.',
 		description:
-			'Enable or configure approvals in LatchGuard, or turn off Require Approval if not needed, then retry this workflow.',
+			'The sub-workflow was not run. The approvals of this month may be used up: check your plan in LatchGuard, then retry this workflow.',
 	},
 	ERR_RUN_STOPPED: {
 		message: 'LatchGuard stopped this run.',
@@ -70,7 +77,8 @@ const MESSAGES: Readonly<Record<string, MessageTemplate>> = {
 	},
 	ERR_NOT_FOUND: {
 		message: 'LatchGuard could not find the requested resource.',
-		description: 'Verify your LatchGuard credentials and server configuration, then retry this workflow.',
+		description:
+			'Verify your LatchGuard credentials and server configuration, then retry this workflow.',
 	},
 	ERR_PLAN_LIMIT: {
 		message: 'This request exceeds a limit on your LatchGuard plan.',
@@ -87,7 +95,7 @@ const MESSAGES: Readonly<Record<string, MessageTemplate>> = {
 	UNAVAILABLE: {
 		message: 'Could not reach LatchGuard or received an invalid response.',
 		description:
-			'The sub-workflow was not run. Check your LatchGuard connection and service status, then retry this workflow.',
+			'The sub-workflow was not run. Check that this node has its LatchGuard API credential and that n8n can reach LatchGuard, then retry this workflow.',
 	},
 	IN_FLIGHT: {
 		message: 'Another execution is still running this Key.',
@@ -113,6 +121,14 @@ const MESSAGES: Readonly<Record<string, MessageTemplate>> = {
 		description:
 			'LatchGuard released this Key as not performed. Check that the sub-workflow exists and is published, then retry this workflow.',
 	},
+	NOT_PERFORMED_UNREPORTED: {
+		message: 'The sub-workflow reported that the action was not performed.',
+		description: UNREPORTED,
+	},
+	NOT_STARTED_UNREPORTED: {
+		message: 'n8n could not start the selected sub-workflow.',
+		description: UNREPORTED,
+	},
 	PAUSED: {
 		message: 'The sub-workflow paused before completing.',
 		description:
@@ -125,7 +141,8 @@ const MESSAGES: Readonly<Record<string, MessageTemplate>> = {
 	},
 	BAD_INPUT: {
 		message: 'Invalid input for this item.',
-		description: 'Fix the Action Name, Key, Workflow, or Details for this item and run the workflow again.',
+		description:
+			'Fix the Action Name, Key, Workflow, or Details for this item and run the workflow again.',
 	},
 };
 
@@ -149,7 +166,7 @@ export function errorOf(code: string, detail?: string): ErrorOutcome {
 			code,
 			message: base.message,
 			description: trimmed
-				? `Approve this request in LatchGuard, then click Retry on this workflow. ${trimmed} Approval requests expire if not answered in time.`
+				? `Approve this request in LatchGuard, then click Retry on this workflow. ${trimmed}`
 				: base.description,
 		};
 	}
@@ -169,18 +186,21 @@ export function errorOf(code: string, detail?: string): ErrorOutcome {
 		return {
 			kind: 'error',
 			code,
-			message: trimmed && trimmed !== code ? `LatchGuard rejected the request: ${trimmed}` : base.message,
+			message:
+				trimmed && trimmed !== code ? `LatchGuard rejected the request: ${trimmed}` : base.message,
 			description: base.description,
 		};
 	}
 
+	// The ledger names the limit or rule that was hit, which one code can have several of.
+	const reason = trimmed && trimmed !== code ? ` LatchGuard said: "${trimmed}".` : '';
 	const known = MESSAGES[code];
 	if (known) {
 		return {
 			kind: 'error',
 			code,
 			message: known.message,
-			description: known.description,
+			description: `${known.description}${reason}`,
 		};
 	}
 
@@ -188,6 +208,6 @@ export function errorOf(code: string, detail?: string): ErrorOutcome {
 		kind: 'error',
 		code,
 		message: `LatchGuard returned an unexpected error (${code}).`,
-		description: `The sub-workflow was not run for this item. Check error code ${code} in LatchGuard and retry this workflow.`,
+		description: `The sub-workflow was not run for this item. Check error code ${code} in LatchGuard and retry this workflow.${reason}`,
 	};
 }

@@ -195,3 +195,38 @@ test('readChild returns failed when any proof for not_started is missing or diff
 		message: 'Stripe returned 500',
 	});
 });
+
+test('readChild returns failed when an item on any output is marked as an error', async () => {
+	const failed = [
+		// On Error: Continue (using error output), with nothing connected to it.
+		[[], [{ json: { order: 1, error: 'Payment declined' } }]],
+		// On Error: Continue.
+		[[{ json: { error: { message: 'Payment declined', status: 500 } } }]],
+		[[{ json: {}, error: new Error('Payment declined') }]],
+		// One of several.
+		[[{ json: { paid: true } }, { json: { error: 'Payment declined' } }]],
+	];
+	for (const data of failed) {
+		const result = await readChild(async () => ({ executionId: '7', data }), 'wf-1', () => {});
+		assert.deepEqual(result, { kind: 'failed', message: 'Payment declined' });
+	}
+
+	const fine = [
+		[[{ json: { paid: true, error: null } }]],
+		[[], [{ json: { skipped: true } }]],
+	];
+	for (const data of fine) {
+		const result = await readChild(async () => ({ executionId: '7', data }), 'wf-1', () => {});
+		assert.equal(result.kind, 'finished');
+	}
+
+	const declined = await readChild(
+		async () => ({
+			executionId: '7',
+			data: [[{ json: { latchguardNotPerformed: true, error: 'Payment declined' } }]],
+		}),
+		'wf-1',
+		() => {},
+	);
+	assert.deepEqual(declined, { kind: 'not_performed' });
+});

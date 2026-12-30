@@ -155,7 +155,7 @@ test('Review Focus 1: numeric key 1042 becomes "1042", reads workflowId.value wi
 		},
 	]);
 	assert.deepEqual(childCalls[0].options, {
-		parentExecution: { executionId: 'exec-100', workflowId: 'wf-parent' },
+		parentExecution: { executionId: 'exec-100', workflowId: 'wf-parent', shouldResume: false },
 	});
 
 	assert.deepEqual(output, [
@@ -742,4 +742,75 @@ test('default baseUrl fallback, effectHint, requireApproval, and approvalWaitMin
 		},
 	);
 	assert.equal(httpCalls.length, 1);
+});
+
+test('expressions are read for each item: a large payment later in the batch still needs approval', async () => {
+	const items = [
+		{ json: { id: 'o1', type: 'charge', amount: 5 } },
+		{ json: { id: 'o2', type: 'charge', amount: 5000 } },
+		{ json: { id: 'o1', type: 'refund', amount: 5 } },
+		{ json: { id: 'o4', type: 'charge' } },
+	];
+	const { context, httpCalls, childCalls } = createNodeContext({
+		items,
+		continueOnFail: true,
+		params: {
+			action: (i) => items[i].json.type,
+			key: (i) => items[i].json.id,
+			workflowId: { value: 'wf-pay' },
+			options: (i) => ({
+				// n8n gives undefined for an expression that reads a missing field.
+				requireApproval: items[i].json.amount === undefined ? undefined : items[i].json.amount > 100,
+				maxRunMinutes: 8.2,
+				approvalWaitMinutes: 0,
+			}),
+		},
+		http(req) {
+			if (!req.url.endsWith('/reserve')) return { statusCode: 200, body: { ok: true } };
+			const { approval } = JSON.parse(req.body);
+			return {
+				statusCode: 200,
+				body: approval
+					? { actionId: 'act', decision: 'AWAITING_HITL', expiresInMs: 60_000 }
+					: { actionId: 'act', decision: 'PROCEED' },
+			};
+		},
+	});
+
+	const [output] = await new LatchGuard().execute.call(context);
+
+	const reserves = httpCalls
+		.filter((call) => call.url.endsWith('/reserve'))
+		.map((call) => JSON.parse(call.body));
+	assert.deepEqual(
+		reserves.map(({ action, idempotencyKey, approval }) => [action, idempotencyKey, approval]),
+		[
+			['charge', 'o1', undefined],
+			['charge', 'o2', true],
+			['refund', 'o1', undefined],
+		],
+	);
+	assert.ok(reserves.every((body) => body.leaseMs === 492_000), 'the server takes whole milliseconds');
+	assert.equal(childCalls.length, 2);
+	assert.equal(output[1].json.latchguard.code, 'APPROVAL_PENDING');
+	assert.match(output[3].json.error, /Require Approval must be true or false/);
+});
+
+test('the fields that hold for the whole execution take no expression', () => {
+	const options = new LatchGuard().description.properties.find((p) => p.name === 'options').options;
+	for (const name of ['maxSteps', 'approvalWaitMinutes']) {
+		assert.equal(options.find((o) => o.name === name).noDataExpression, true, name);
+	}
+});
+
+test('a blocked tool call tells the model not to try another Key', async () => {
+	for (const code of ['ERR_IDEMPOTENCY_CONFLICT', 'ERR_ACTION_REJECTED', 'ERR_OUTCOME_UNKNOWN']) {
+		const { context } = createNodeContext({
+			isToolExecution: true,
+			params: { action: 'refund', key: '1042', workflowId: { value: 'wf' } },
+			http: () => ({ statusCode: 409, body: { error: { code, message: 'Refused' } } }),
+		});
+		const [output] = await new LatchGuard().execute.call(context);
+		assert.match(output[0].json.error, /Do not call this tool with another Key/);
+	}
 });

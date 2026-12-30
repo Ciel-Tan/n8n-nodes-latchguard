@@ -1369,6 +1369,84 @@ export const SCENARIOS = [
 	},
 
 	{
+		name: 'per-item-approval',
+		description: 'Require Approval as an expression: the large payment of a batch waits, the small one runs',
+		async run({ n8n, ledger, resources }) {
+			const webhookPath = 's19-per-item';
+			const parent = await n8n.createWorkflow(
+				buildParentWorkflow({
+					name: 'S19 Per Item Approval',
+					webhookPath,
+					cred: resources.lgCred,
+					childWorkflowId: resources.payChild.id,
+					action: '=s19_{{ $json.type }}',
+					options: { requireApproval: '={{ $json.amount > 100 }}', approvalWaitMinutes: 0 },
+				}),
+			);
+			await n8n.activateWorkflow(parent.id, parent.versionId);
+
+			const exec = await runWebhookAndWait(n8n, parent, webhookPath, {
+				items: [
+					{ order_id: 's19-small', type: 'charge', amount: 5 },
+					{ order_id: 's19-large', type: 'charge', amount: 5000 },
+					{ order_id: 's19-small', type: 'refund', amount: 5 },
+				],
+			});
+			assert.equal(exec.status, 'error');
+			assert.match(getExecutionErrorText(exec), /waiting for approval/i);
+			assert.equal(ledger.payCount('s19-large'), 0, 'ran without its approval');
+			// The charge and the refund of one order are two actions.
+			assert.equal(ledger.payCount('s19-small'), 2);
+
+			assert.equal(ledger.approve('s19-large'), true);
+			const retried = await retryAndWait(n8n, parent.id, exec.id);
+			assert.equal(retried.status, 'success', getExecutionErrorText(retried));
+			assert.equal(ledger.payCount('s19-large'), 1);
+			assert.equal(ledger.payCount('s19-small'), 2);
+
+			return { pay: { 's19-small': 2, 's19-large': 1 } };
+		},
+	},
+
+	{
+		name: 'child-continues-on-error',
+		description: 'A failed payment whose node continues on error is held, never recorded as done',
+		async run({ n8n, ledger, resources }) {
+			const pay = {};
+			for (const onError of ['continueErrorOutput', 'continueRegularOutput']) {
+				const childData = buildPayChildWorkflow(`Child: ${onError}`, ledger.dockerUrl);
+				childData.nodes.find((node) => node.name === 'Pay').onError = onError;
+				const child = await n8n.createWorkflow(childData);
+				await n8n.activateWorkflow(child.id, child.versionId);
+
+				const webhookPath = `s20-${onError.toLowerCase()}`;
+				const parent = await n8n.createWorkflow(
+					buildParentWorkflow({
+						name: `S20 ${onError}`,
+						webhookPath,
+						cred: resources.lgCred,
+						childWorkflowId: child.id,
+						action: 's20_pay',
+					}),
+				);
+				await n8n.activateWorkflow(parent.id, parent.versionId);
+
+				const key = `bad-s20-${onError}`;
+				const exec = await runWebhookAndWait(n8n, parent, webhookPath, { order_id: key });
+				assert.equal(exec.status, 'error', `${onError}: the failed payment was recorded as done`);
+				assert.match(getExecutionErrorText(exec), /sub-workflow failed/i);
+
+				const retried = await retryAndWait(n8n, parent.id, exec.id);
+				assert.equal(retried.status, 'error');
+				assert.match(getExecutionErrorText(retried), /unknown outcome/i);
+				pay[key] = ledger.payCount(key);
+				assert.equal(pay[key], 1);
+			}
+			return { pay };
+		},
+	},
+
+	{
 		name: 'examples',
 		description: 'Import all four examples/*.json, run both flows including errors, verify zero sub-workflow executions',
 		async run({ n8n, ledger, resources }) {

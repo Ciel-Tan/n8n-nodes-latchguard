@@ -8,15 +8,20 @@ export type ChildResult =
 	| { kind: 'not_started' }
 	| { kind: 'paused' }
 	| { kind: 'failed'; message: string };
-export type Job = { key: string; details: Json; run: () => Promise<ChildResult> };
-export type Settings = {
+/** Everything an n8n expression can make different for each item. */
+export type Job = {
 	action: string;
-	runId: string;
+	key: string;
+	details: Json;
 	approval: boolean;
-	approvalWaitMs: number;
 	leaseMs: number;
 	effect?: 'read' | 'change' | 'delete' | 'payment';
 	storeResult: boolean;
+	run: () => Promise<ChildResult>;
+};
+export type Settings = {
+	runId: string;
+	approvalWaitMs: number;
 	maxSteps: number;
 	keepGoing: boolean;
 };
@@ -66,7 +71,9 @@ const RUN_ERROR_CODES: ReadonlySet<string> = new Set([
 	'WORKFLOW_FAILED',
 	'PAUSED',
 	'NOT_STARTED',
+	'NOT_STARTED_UNREPORTED',
 	'NOT_PERFORMED',
+	'NOT_PERFORMED_UNREPORTED',
 ]);
 
 function isPlainObject(value: unknown): value is Json {
@@ -77,8 +84,12 @@ function isOutcome(entry: Job | Outcome): entry is Outcome {
 	return 'kind' in entry;
 }
 
+export function isHeld(code: string): boolean {
+	return HELD_CODES.has(code);
+}
+
 function errorCategory(code: string): 'held' | 'run' | 'batch' {
-	if (HELD_CODES.has(code)) {
+	if (isHeld(code)) {
 		return 'held';
 	}
 	if (RUN_ERROR_CODES.has(code)) {
@@ -113,40 +124,20 @@ function canonicalDetails(details: Json): string {
 	return JSON.stringify(canonicalize(details));
 }
 
-function formatExpiryHint(remainingMs: number): string {
-	if (remainingMs <= 0) {
-		return 'This approval request may expire soon.';
-	}
-	if (remainingMs < 60_000) {
-		return 'Expires in less than 1 minute.';
-	}
-	const totalMinutes = Math.ceil(remainingMs / 60_000);
-	if (totalMinutes < 60) {
-		return `Expires in about ${totalMinutes} ${totalMinutes === 1 ? 'minute' : 'minutes'}.`;
-	}
-	const hours = Math.floor(totalMinutes / 60);
-	const minutes = totalMinutes % 60;
-	const hourPart = `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
-	if (minutes === 0) {
-		return `Expires in about ${hourPart}.`;
-	}
-	return `Expires in about ${hourPart} ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`;
-}
-
 function buildReserveBody(job: Job, callId: string, settings: Settings): string {
 	const payload: Record<string, unknown> = {
 		runId: settings.runId,
 		callId,
-		action: settings.action,
+		action: job.action,
 		args: { key: job.key, details: job.details },
 		idempotencyKey: job.key,
-		leaseMs: settings.leaseMs,
+		leaseMs: job.leaseMs,
 		run: { maxSteps: settings.maxSteps },
 	};
-	if (settings.effect) {
-		payload.effectHint = settings.effect;
+	if (job.effect) {
+		payload.effectHint = job.effect;
 	}
-	if (settings.approval) {
+	if (job.approval) {
 		payload.approval = true;
 	}
 	return JSON.stringify(payload);
@@ -154,7 +145,11 @@ function buildReserveBody(job: Job, callId: string, settings: Settings): string 
 
 function parseReplay(body: Record<string, unknown>): Extract<Outcome, { kind: 'done' }> {
 	const actionId = String(body.actionId);
-	if (body.resultStored === true && isPlainObject(body.result) && Array.isArray(body.result.items)) {
+	if (
+		body.resultStored === true &&
+		isPlainObject(body.result) &&
+		Array.isArray(body.result.items)
+	) {
 		const rawItems: unknown[] = body.result.items;
 		if (rawItems.every(isPlainObject)) {
 			return {
@@ -177,13 +172,7 @@ function parseReplay(body: Record<string, unknown>): Extract<Outcome, { kind: 'd
 	};
 }
 
-async function executeJob(
-	job: Job,
-	actionId: string,
-	api: Api,
-	clock: Clock,
-	settings: Settings,
-): Promise<Outcome> {
+async function executeJob(job: Job, actionId: string, api: Api, clock: Clock): Promise<Outcome> {
 	if (clock.stopped()) {
 		await api.fail(actionId, 'not_performed');
 		return errorOf('STOPPED');
@@ -198,25 +187,25 @@ async function executeJob(
 	}
 
 	if (result.kind === 'finished') {
-		const recorded = await api.commit(actionId, settings.storeResult ? result.items : undefined);
+		const recorded = await api.commit(actionId, job.storeResult ? result.items : undefined);
 		return {
 			kind: 'done',
 			actionId,
 			replayed: false,
 			recorded,
 			items: result.items,
-			resultStored: settings.storeResult && recorded,
+			resultStored: job.storeResult && recorded,
 		};
 	}
 
 	if (result.kind === 'not_performed') {
-		await api.fail(actionId, 'not_performed');
-		return errorOf('NOT_PERFORMED');
+		const released = await api.fail(actionId, 'not_performed');
+		return errorOf(released ? 'NOT_PERFORMED' : 'NOT_PERFORMED_UNREPORTED');
 	}
 
 	if (result.kind === 'not_started') {
-		await api.fail(actionId, 'not_performed');
-		return errorOf('NOT_STARTED');
+		const released = await api.fail(actionId, 'not_performed');
+		return errorOf(released ? 'NOT_STARTED' : 'NOT_STARTED_UNREPORTED');
 	}
 
 	if (result.kind === 'paused') {
@@ -282,9 +271,10 @@ function toDuplicateOutcome(outcome: Outcome): Outcome {
 	return outcome.kind === 'done' ? { ...outcome, replayed: true } : outcome;
 }
 
-function pendingError(item: PendingItem, clock: Clock): ErrorOutcome {
-	const remainingMs = Math.max(0, item.expiresAt - clock.now());
-	return errorOf('APPROVAL_PENDING', formatExpiryHint(remainingMs));
+function pendingError(item: PendingItem): ErrorOutcome {
+	// A time of day, not "in 55 minutes": this is read later, in the executions list.
+	const deadline = new Date(item.expiresAt).toISOString().slice(0, 16).replace('T', ' ');
+	return errorOf('APPROVAL_PENDING', `The request expires at ${deadline} UTC.`);
 }
 
 export async function runJobs(
@@ -328,7 +318,9 @@ export async function runJobs(
 		}
 
 		const detailsCanonical = canonicalDetails(entry.details);
-		const existing = seenByKey.get(entry.key);
+		// The ledger remembers a key for each action name.
+		const seenKey = JSON.stringify([entry.action, entry.key]);
+		const existing = seenByKey.get(seenKey);
 		if (existing) {
 			if (existing.detailsCanonical !== detailsCanonical) {
 				outcomes[i] = errorOf('ERR_IDEMPOTENCY_CONFLICT');
@@ -357,7 +349,7 @@ export async function runJobs(
 		} else if (reply.body.decision === 'AWAITING_HITL') {
 			const expiresInMs = typeof reply.body.expiresInMs === 'number' ? reply.body.expiresInMs : 0;
 			const seenRecord: SeenKey = { detailsCanonical, followers: [] };
-			seenByKey.set(entry.key, seenRecord);
+			seenByKey.set(seenKey, seenRecord);
 			pending.push({
 				index: i,
 				job: entry,
@@ -370,30 +362,30 @@ export async function runJobs(
 		} else if (reply.body.decision === 'REPLAY') {
 			outcome = parseReplay(reply.body);
 		} else if (reply.body.decision === 'PROCEED') {
-			outcome = await executeJob(entry, String(reply.body.actionId), api, clock, settings);
+			outcome = await executeJob(entry, String(reply.body.actionId), api, clock);
 		} else {
 			outcome = errorOf('UNAVAILABLE');
 		}
 
 		if (outcome.kind === 'done') {
-			seenByKey.set(entry.key, { detailsCanonical, outcome, followers: [] });
+			seenByKey.set(seenKey, { detailsCanonical, outcome, followers: [] });
 			outcomes[i] = outcome;
 			continue;
 		}
 
 		const category = errorCategory(outcome.code);
 		if (category === 'held') {
-			seenByKey.set(entry.key, { detailsCanonical, outcome, followers: [] });
+			seenByKey.set(seenKey, { detailsCanonical, outcome, followers: [] });
 			outcomes[i] = outcome;
 			continue;
 		}
 
 		if (category === 'run') {
-			seenByKey.set(entry.key, { detailsCanonical, outcome, followers: [] });
+			seenByKey.set(seenKey, { detailsCanonical, outcome, followers: [] });
 			outcomes[i] = outcome;
 			if (!settings.keepGoing) {
 				for (const item of pending) {
-					resolvePending(item, pendingError(item, clock));
+					resolvePending(item, pendingError(item));
 				}
 				return outcomes;
 			}
@@ -403,7 +395,7 @@ export async function runJobs(
 		// Batch-wide error
 		outcomes[i] = outcome;
 		for (const item of pending) {
-			resolvePending(item, outcome.code === 'STOPPED' ? outcome : pendingError(item, clock));
+			resolvePending(item, outcome.code === 'STOPPED' ? outcome : pendingError(item));
 		}
 		if (!settings.keepGoing) {
 			return outcomes;
@@ -430,7 +422,7 @@ export async function runJobs(
 
 	if (settings.approvalWaitMs <= 0) {
 		for (const item of pending) {
-			resolvePending(item, pendingError(item, clock));
+			resolvePending(item, pendingError(item));
 		}
 		return outcomes;
 	}
@@ -451,7 +443,7 @@ export async function runJobs(
 		const left = batchDeadline - clock.now();
 		if (!(left > 0)) {
 			for (const item of remaining) {
-				resolvePending(item, pendingError(item, clock));
+				resolvePending(item, pendingError(item));
 			}
 			break;
 		}
@@ -496,7 +488,10 @@ export async function runJobs(
 				stoppedPass2 = true;
 				break;
 			}
-			if (dec.kind === 'unavailable' || (dec.kind === 'refused' && dec.code === 'ERR_RATE_LIMITED')) {
+			if (
+				dec.kind === 'unavailable' ||
+				(dec.kind === 'refused' && dec.code === 'ERR_RATE_LIMITED')
+			) {
 				nextRemaining.push(item);
 				continue;
 			}
@@ -504,7 +499,7 @@ export async function runJobs(
 				const err = errorOf(dec.code, dec.message);
 				resolvePending(item, err);
 				if (errorCategory(err.code) === 'batch') {
-					resolveUnfinished((p) => (settings.keepGoing ? err : pendingError(p, clock)));
+					resolveUnfinished((p) => (settings.keepGoing ? err : pendingError(p)));
 					stoppedPass2 = true;
 					break;
 				}
@@ -528,7 +523,10 @@ export async function runJobs(
 				stoppedPass2 = true;
 				break;
 			}
-			if (res.kind === 'unavailable' || (res.kind === 'refused' && res.code === 'ERR_RATE_LIMITED')) {
+			if (
+				res.kind === 'unavailable' ||
+				(res.kind === 'refused' && res.code === 'ERR_RATE_LIMITED')
+			) {
 				nextRemaining.push(item);
 				continue;
 			}
@@ -536,7 +534,7 @@ export async function runJobs(
 				const err = errorOf(res.code, res.message);
 				resolvePending(item, err);
 				if (errorCategory(err.code) === 'batch') {
-					resolveUnfinished((p) => (settings.keepGoing ? err : pendingError(p, clock)));
+					resolveUnfinished((p) => (settings.keepGoing ? err : pendingError(p)));
 					stoppedPass2 = true;
 					break;
 				}
@@ -554,13 +552,7 @@ export async function runJobs(
 				continue;
 			}
 			if (res.body.decision === 'PROCEED') {
-				const outcome = await executeJob(
-					item.job,
-					String(res.body.actionId),
-					api,
-					clock,
-					settings,
-				);
+				const outcome = await executeJob(item.job, String(res.body.actionId), api, clock);
 				resolvePending(item, outcome);
 				if (outcome.kind === 'error') {
 					if (outcome.code === 'STOPPED') {
@@ -569,7 +561,7 @@ export async function runJobs(
 						break;
 					}
 					if (errorCategory(outcome.code) === 'run' && !settings.keepGoing) {
-						resolveUnfinished((p) => pendingError(p, clock));
+						resolveUnfinished((p) => pendingError(p));
 						stoppedPass2 = true;
 						break;
 					}

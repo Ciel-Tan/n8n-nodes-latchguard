@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runJobs } from '../dist/nodes/LatchGuard/guard.js';
+import { runJobs as runEachJob } from '../dist/nodes/LatchGuard/guard.js';
 import { errorOf } from '../dist/nodes/LatchGuard/messages.js';
 import { fakeApi, fakeClock } from './fakes.mjs';
 
@@ -16,6 +16,19 @@ function makeSettings(overrides = {}) {
 		keepGoing: false,
 		...overrides,
 	};
+}
+
+/** Gives what is set for each job to all of them; a job that sets its own keeps it. */
+function runJobs(jobs, api, clock, newId, settings) {
+	const { action, approval, leaseMs, effect, storeResult, ...rest } = settings;
+	const shared = { action, approval, leaseMs, effect, storeResult };
+	return runEachJob(
+		jobs.map((job) => ('kind' in job ? job : { ...shared, ...job })),
+		api,
+		clock,
+		newId,
+		rest,
+	);
 }
 
 function makeIds(prefix = 'call') {
@@ -112,11 +125,11 @@ test('errorOf includes required operator guidance on critical codes', () => {
 		/Retry this workflow, not the sub-workflow: retrying the sub-workflow runs the action again without LatchGuard/i,
 	);
 
-	const pending = errorOf('APPROVAL_PENDING', 'Expires in about 55 minutes.');
+	const pending = errorOf('APPROVAL_PENDING', 'The request expires at 2026-12-30 14:05 UTC.');
 	assert.match(pending.description, /approve/i);
 	assert.match(pending.description, /retry/i);
 	assert.match(pending.description, /expir/i);
-	assert.ok(pending.description.includes('55 minutes'));
+	assert.ok(pending.description.includes('2026-12-30 14:05 UTC'));
 
 	const rejected = errorOf('ERR_ACTION_REJECTED');
 	assert.match(rejected.message + ' ' + rejected.description, /rejected|expired/i);
@@ -128,6 +141,7 @@ test('errorOf includes required operator guidance on critical codes', () => {
 
 	const loop = errorOf('ERR_LOOP_DETECTED');
 	assert.match(loop.message + ' ' + loop.description, /too many times/i);
+	assert.match(loop.description, /Max Steps/);
 	assert.match(loop.description, /Retry On Fail/i);
 });
 
@@ -683,7 +697,7 @@ test('approvalWaitMs of 0 makes zero decision calls and returns APPROVAL_PENDING
 	assert.deepEqual(clock.sleeps, []);
 	assert.equal(out.kind, 'error');
 	assert.equal(out.code, 'APPROVAL_PENDING');
-	assert.match(out.description, /hour/i);
+	assert.match(out.description, /expires at .* UTC/);
 });
 
 test('approved in the wait: reserved again with the same body, then run once', async () => {
@@ -1353,3 +1367,88 @@ test('Pass 2 handles ERR_REQUEST_IN_FLIGHT after approval and resolves with REPL
 	});
 });
 
+
+test('each job is reserved with its own action, approval, lease and effect, and a key is one job per action', async () => {
+	const ran = [];
+	const api = fakeApi({
+		reserve: (body) => {
+			const { action, approval } = JSON.parse(body);
+			return approval ? awaiting(`act_${action}`) : proceed(`act_${action}`);
+		},
+	});
+	const job = (action, approval, more = {}) => ({
+		...makeJob('o1', {}, async () => {
+			ran.push(action);
+			return { kind: 'finished', items: [{ action }] };
+		}),
+		action,
+		approval,
+		...more,
+	});
+
+	const outcomes = await runJobs(
+		[
+			job('charge', false, { leaseMs: 60_000, effect: 'payment' }),
+			job('refund', true, { leaseMs: 120_000 }),
+			job('email', false, { storeResult: false }),
+		],
+		api,
+		fakeClock(),
+		makeIds(),
+		makeSettings({ approvalWaitMs: 0 }),
+	);
+
+	assert.deepEqual(
+		api.reserves.map((body) => {
+			const { action, approval, leaseMs, effectHint } = JSON.parse(body);
+			return { action, approval, leaseMs, effectHint };
+		}),
+		[
+			{ action: 'charge', approval: undefined, leaseMs: 60_000, effectHint: 'payment' },
+			{ action: 'refund', approval: true, leaseMs: 120_000, effectHint: undefined },
+			{ action: 'email', approval: undefined, leaseMs: 900_000, effectHint: undefined },
+		],
+	);
+	assert.deepEqual(ran, ['charge', 'email']);
+	assert.equal(outcomes[1].code, 'APPROVAL_PENDING');
+	assert.deepEqual(api.commits, [
+		{ actionId: 'act_charge', items: [{ action: 'charge' }] },
+		{ actionId: 'act_email', items: undefined },
+	]);
+});
+
+test('a "not performed" report that was lost does not claim the Key is released', async () => {
+	for (const kind of ['not_performed', 'not_started']) {
+		const api = fakeApi({ reserve: () => proceed('act_1'), fail: () => false });
+		const [outcome] = await runJobs(
+			[makeJob('k1', {}, async () => ({ kind }))],
+			api,
+			fakeClock(),
+			makeIds(),
+			makeSettings(),
+		);
+		assert.match(outcome.description, /stays held/);
+		assert.doesNotMatch(outcome.description, /released/);
+	}
+});
+
+test('the reason that the ledger gives is shown, and no message advises to drop the protection', () => {
+	const steps = errorOf('ERR_LOOP_DETECTED', 'The run exceeded its step limit');
+	assert.ok(steps.description.includes('The run exceeded its step limit'));
+	assert.ok(!errorOf('ERR_LOOP_DETECTED', 'ERR_LOOP_DETECTED').description.includes('said'));
+
+	assert.doesNotMatch(errorOf('ERR_APPROVAL_UNAVAILABLE').description, /turn off/i);
+	assert.doesNotMatch(errorOf('ERR_IDEMPOTENCY_CONFLICT').description, /new Key/i);
+});
+
+test('a pending approval names the time of day at which it expires', async () => {
+	const start = Date.UTC(2026, 11, 30, 13, 5);
+	const [outcome] = await runJobs(
+		[makeJob('k1')],
+		fakeApi({ reserve: () => awaiting('act_1', 3_600_000) }),
+		fakeClock({ start }),
+		makeIds(),
+		makeSettings({ approval: true, approvalWaitMs: 0 }),
+	);
+	assert.ok(outcome.description.includes('2026-12-30 14:05 UTC'));
+});

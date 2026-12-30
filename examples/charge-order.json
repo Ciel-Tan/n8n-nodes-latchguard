@@ -24,7 +24,7 @@
 					"parameters": [
 						{
 							"name": "Idempotency-Key",
-							"value": "={{ $json.latchguard.key }}"
+							"value": "=charge_order:{{ $json.latchguard.key }}"
 						}
 					]
 				},

@@ -49,14 +49,7 @@
 					"value": "",
 					"mode": "list"
 				},
-				"details": {
-					"items": [
-						{
-							"name": "reason",
-							"value": "={{ $fromAI('reason', 'Reason for the refund', 'string') }}"
-						}
-					]
-				},
+				"details": {},
 				"options": {
 					"effect": "payment"
 				}

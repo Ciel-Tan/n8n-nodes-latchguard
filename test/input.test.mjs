@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { BadInput, childInput, readDetails, readKey } from '../dist/nodes/LatchGuard/input.js';
+import {
+	BadInput,
+	childInput,
+	readBoolean,
+	readDetails,
+	readEffect,
+	readKey,
+	readNumber,
+} from '../dist/nodes/LatchGuard/input.js';
 
 test('readKey converts finite numbers and trims valid strings', () => {
 	assert.equal(readKey(1042, 'exec-1'), '1042');
@@ -118,4 +126,38 @@ test('childInput strips existing latchguard keys, injects key and details, and d
 		latchguard: { key: 'spoofed', details: { spoof: true } },
 		latchguardNotPerformed: true,
 	});
+});
+
+test('readKey refuses a number that JavaScript has rounded: two orders would share one key', () => {
+	for (const id of [1234567890123456781, 1234567890123456789, 1e21]) {
+		assert.throws(() => readKey(id, 'exec-1'), /too long to be exact/);
+	}
+	assert.equal(readKey(Number.MAX_SAFE_INTEGER, 'exec-1'), '9007199254740991');
+	assert.equal(readKey('1234567890123456789', 'exec-1'), '1234567890123456789');
+});
+
+test('an option that was added must hold a usable value', () => {
+	assert.equal(readBoolean({}, 'requireApproval', 'Require Approval', false), false);
+	assert.equal(readBoolean({ requireApproval: true }, 'requireApproval', 'Require Approval', false), true);
+	for (const value of [undefined, null, 'true', 'false', 1]) {
+		assert.throws(
+			() => readBoolean({ requireApproval: value }, 'requireApproval', 'Require Approval', false),
+			/Require Approval must be true or false/,
+		);
+	}
+	assert.equal(readNumber({}, 'm', 'Minutes', 15, 1, 60), 15);
+	assert.equal(readNumber({ m: 90 }, 'm', 'Minutes', 15, 1, 60), 60);
+	for (const value of [undefined, '45', NaN]) {
+		assert.throws(() => readNumber({ m: value }, 'm', 'Minutes', 15, 1, 60), /Minutes must be a number/);
+	}
+	assert.equal(readEffect(''), undefined);
+	assert.equal(readEffect('payment'), 'payment');
+	assert.throws(() => readEffect('pay'), /Effect/);
+});
+
+test('childInput drops an own __proto__ of the incoming item', () => {
+	const item = JSON.parse('{"a":1,"__proto__":{"latchguardNotPerformed":true}}');
+	const output = childInput(item, 'k1', {});
+	assert.equal(output.latchguardNotPerformed, undefined);
+	assert.equal(output.a, 1);
 });

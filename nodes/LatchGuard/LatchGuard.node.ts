@@ -12,75 +12,33 @@ import { NodeConnectionTypes, NodeOperationError, sleep } from 'n8n-workflow';
 
 import { createApi, type Clock, type Http } from './api';
 import { readChild } from './child';
-import { runJobs, type Job, type Json, type Outcome, type Settings } from './guard';
-import { BadInput, childInput, readDetails, readKey } from './input';
+import { isHeld, runJobs, type Job, type Json, type Outcome, type Settings } from './guard';
+import {
+	BadInput,
+	childInput,
+	readAction,
+	readBoolean,
+	readDetails,
+	readEffect,
+	readKey,
+	readNumber,
+	readWorkflowId,
+} from './input';
 import { errorOf, type ErrorOutcome } from './messages';
 
 const DEFAULT_BASE_URL = 'https://latchguard-api.appswharf.com';
-const MAX_ACTION_LENGTH = 128;
 const SLEEP_CHUNK_MS = 1_000;
 const HTTP_TIMEOUT_MS = 10_000;
 
-const HELD_ERROR_CODES: ReadonlySet<string> = new Set([
-	'ERR_OUTCOME_UNKNOWN',
-	'ERR_ACTION_REJECTED',
-	'ERR_APPROVAL_UNAVAILABLE',
-	'ERR_POLICY_DENIED',
-	'ERR_IDEMPOTENCY_CONFLICT',
-	'IN_FLIGHT',
-	'APPROVAL_PENDING',
-]);
-
 function isPlainObject(value: unknown): value is Json {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-type ParsedString = { ok: true; value: string } | { ok: false; message: string };
-
-function readAction(value: unknown): ParsedString {
-	if (typeof value !== 'string') {
-		return { ok: false, message: 'Action Name must be a non-empty string.' };
-	}
-	const trimmed = value.trim();
-	if (trimmed.length === 0) {
-		return { ok: false, message: 'Action Name must not be empty.' };
-	}
-	if (trimmed.length > MAX_ACTION_LENGTH) {
-		return { ok: false, message: `Action Name must be at most ${MAX_ACTION_LENGTH} characters.` };
-	}
-	return { ok: true, value: trimmed };
-}
-
-function readWorkflowId(value: unknown): ParsedString {
-	const raw = isPlainObject(value) ? value.value : value;
-	if (typeof raw !== 'string') {
-		return { ok: false, message: 'Workflow must be selected.' };
-	}
-	const trimmed = raw.trim();
-	if (trimmed.length === 0) {
-		return { ok: false, message: 'Workflow must be selected.' };
-	}
-	return { ok: true, value: trimmed };
-}
-
-function readEffect(value: unknown): Settings['effect'] {
-	if (value === 'read' || value === 'change' || value === 'delete' || value === 'payment') {
-		return value;
-	}
-	return undefined;
-}
-
-function readNumberOption(value: unknown, fallback: number, min: number, max?: number): number {
-	const num = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-	const lowerBounded = Math.max(min, num);
-	return max === undefined ? lowerBounded : Math.min(max, lowerBounded);
 }
 
 function selectPrimaryError(errors: Array<{ itemIndex: number; outcome: ErrorOutcome }>): {
 	itemIndex: number;
 	outcome: ErrorOutcome;
 } {
-	const stopping = errors.find((entry) => !HELD_ERROR_CODES.has(entry.outcome.code));
+	const stopping = errors.find((entry) => !isHeld(entry.outcome.code));
 	return stopping ?? errors[0];
 }
 
@@ -94,7 +52,8 @@ function buildErrorOutput(
 	if (isTool) {
 		return {
 			json: {
-				error: `${outcome.message} ${outcome.description}`,
+				// Read by a model, which would otherwise try the same action under another Key.
+				error: `${outcome.message} ${outcome.description} Do not call this tool with another Key for the same job. Tell the user what happened.`,
 				latchguard: {
 					key,
 					code: outcome.code,
@@ -271,6 +230,7 @@ export class LatchGuard implements INodeType {
 						displayName: 'Max Steps per Execution',
 						name: 'maxSteps',
 						type: 'number',
+						noDataExpression: true,
 						typeOptions: {
 							minValue: 1,
 						},
@@ -297,6 +257,7 @@ export class LatchGuard implements INodeType {
 						displayName: 'Wait for Approval (Minutes)',
 						name: 'approvalWaitMinutes',
 						type: 'number',
+						noDataExpression: true,
 						typeOptions: {
 							minValue: 0,
 							maxValue: 60,
@@ -331,40 +292,9 @@ export class LatchGuard implements INodeType {
 				? parentWorkflow.id
 				: 'unknown';
 
-		const parsedAction = readAction(this.getNodeParameter('action', 0));
-		if (!parsedAction.ok) {
-			const actionError = errorOf('BAD_INPUT', parsedAction.message);
-			if (!keepGoing) {
-				throw new NodeOperationError(node, actionError.message, {
-					description: actionError.description,
-					itemIndex: 0,
-				});
-			}
-			const errorItems: INodeExecutionData[] = items.map((_item, i) => {
-				let key = '';
-				try {
-					key = readKey(this.getNodeParameter('key', i), executionId);
-				} catch {
-					key = '';
-				}
-				return buildErrorOutput(node, actionError, key, i, isTool);
-			});
-			return [errorItems];
-		}
-		const action = parsedAction.value;
-
-		const rawOptions = this.getNodeParameter('options', 0, {});
-		const options: IDataObject = isPlainObject(rawOptions) ? (rawOptions as IDataObject) : {};
-		const settings: Settings = {
-			action,
-			runId: `n8n:${parentWorkflowId}:${executionId ?? randomUUID()}`,
-			approval: Boolean(options.requireApproval ?? false),
-			approvalWaitMs: readNumberOption(options.approvalWaitMinutes, 5, 0, 60) * 60_000,
-			leaseMs: readNumberOption(options.maxRunMinutes, 15, 1, 60) * 60_000,
-			effect: readEffect(options.effect),
-			storeResult: options.storeResult === undefined ? true : Boolean(options.storeResult),
-			maxSteps: Math.floor(readNumberOption(options.maxSteps, 10_000, 1)),
-			keepGoing,
+		const readOptions = (itemIndex: number): Json => {
+			const options = this.getNodeParameter('options', itemIndex, {});
+			return isPlainObject(options) ? options : {};
 		};
 
 		const unpark = (): void => {
@@ -387,12 +317,9 @@ export class LatchGuard implements INodeType {
 				key = readKey(this.getNodeParameter('key', i), executionId);
 				itemKeys[i] = key;
 
-				const parsedWorkflowId = readWorkflowId(this.getNodeParameter('workflowId', i));
-				if (!parsedWorkflowId.ok) {
-					jobs.push(errorOf('BAD_INPUT', parsedWorkflowId.message));
-					continue;
-				}
-				const childWorkflowId = parsedWorkflowId.value;
+				const action = readAction(this.getNodeParameter('action', i));
+				const childWorkflowId = readWorkflowId(this.getNodeParameter('workflowId', i));
+				const options = readOptions(i);
 				const rawDetails: unknown = this.getNodeParameter('details', i, {});
 				const detailRows =
 					isPlainObject(rawDetails) && Array.isArray(rawDetails.items)
@@ -401,8 +328,15 @@ export class LatchGuard implements INodeType {
 				const details = readDetails(detailRows);
 
 				jobs.push({
+					action,
 					key,
 					details,
+					approval: readBoolean(options, 'requireApproval', 'Require Approval', false),
+					leaseMs: Math.round(
+						readNumber(options, 'maxRunMinutes', 'Longest Run Time', 15, 1, 60) * 60_000,
+					),
+					effect: readEffect(options.effect),
+					storeResult: readBoolean(options, 'storeResult', 'Store Result', true),
 					run: () =>
 						readChild(
 							() => {
@@ -419,6 +353,8 @@ export class LatchGuard implements INodeType {
 												parentExecution: {
 													executionId,
 													workflowId: parentWorkflow.id,
+													// A child that paused must not wake this execution when it ends later.
+													shouldResume: false,
 												},
 											}
 										: undefined;
@@ -492,6 +428,18 @@ export class LatchGuard implements INodeType {
 				// Never forward n8n's HTTP error: it can carry the Bearer API key in nested metadata.
 				throw new NodeOperationError(node, 'Ledger HTTP request failed');
 			}
+		};
+
+		// These two hold for the whole execution, so their fields take no expression.
+		const nodeOptions = readOptions(0);
+		const settings: Settings = {
+			runId: `n8n:${parentWorkflowId}:${executionId ?? randomUUID()}`,
+			approvalWaitMs:
+				readNumber(nodeOptions, 'approvalWaitMinutes', 'Wait for Approval', 5, 0, 60) * 60_000,
+			maxSteps: Math.floor(
+				readNumber(nodeOptions, 'maxSteps', 'Max Steps per Execution', 10_000, 1),
+			),
+			keepGoing,
 		};
 
 		const api = createApi(http, clock);

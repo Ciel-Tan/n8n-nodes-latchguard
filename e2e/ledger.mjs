@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import http from 'node:http';
 
 const DEFAULT_API_KEY = 'lg_e2e_fake_key_9f8a7b6c5d4e';
@@ -153,7 +153,8 @@ function buildToolArguments(toolDef, key) {
 		} else if (type === 'boolean') {
 			args[name] = false;
 		} else {
-			args[name] = key;
+			// A model words free text differently each time; only the key is the same.
+			args[name] = name === 'key' ? key : `${name} ${randomBytes(4).toString('hex')}`;
 		}
 	}
 	return args;
@@ -254,7 +255,8 @@ export async function startLedger(options = {}) {
 			typeof body.runId !== 'string' ||
 			typeof body.callId !== 'string' ||
 			typeof body.action !== 'string' ||
-			typeof body.idempotencyKey !== 'string'
+			typeof body.idempotencyKey !== 'string' ||
+			!Number.isInteger(body.leaseMs)
 		) {
 			return { status: 400, payload: { error: { code: 'ERR_VALIDATION', message: 'Invalid reserve body' } } };
 		}

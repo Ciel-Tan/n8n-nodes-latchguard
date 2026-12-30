@@ -1,4 +1,4 @@
-import type { ExecuteWorkflowData } from 'n8n-workflow';
+import type { ExecuteWorkflowData, INodeExecutionData } from 'n8n-workflow';
 
 import type { ChildResult, Json } from './guard';
 
@@ -44,6 +44,14 @@ function extractMessage(error: unknown): string {
 	return 'Unknown sub-workflow error';
 }
 
+function saysNotPerformed(json: unknown): boolean {
+	return isRecord(json) && json.latchguardNotPerformed === true;
+}
+
+function isErrorItem(item: INodeExecutionData): boolean {
+	return Boolean(item?.error) || (isRecord(item?.json) && Boolean(item.json.error));
+}
+
 export async function readChild(
 	call: () => Promise<ExecuteWorkflowData>,
 	workflowId: string,
@@ -64,7 +72,15 @@ export async function readChild(
 		return { kind: 'paused' };
 	}
 
-	const branch = Array.isArray(result.data) ? result.data[0] : undefined;
+	const branches = Array.isArray(result.data) ? result.data : [];
+	const branch = branches[0];
+	const notPerformed =
+		Array.isArray(branch) && branch.length === 1 && saysNotPerformed(branch[0]?.json);
+	const failure = branches.flatMap((each) => each ?? []).find(isErrorItem);
+	if (failure && !notPerformed) {
+		// With On Error set to continue, n8n ends the sub-workflow as a success and marks the item.
+		return { kind: 'failed', message: extractMessage(failure.error ?? failure.json.error) };
+	}
 	if (!Array.isArray(branch) || branch.length === 0) {
 		return { kind: 'finished', items: [] };
 	}
@@ -74,7 +90,7 @@ export async function readChild(
 		return isRecord(json) ? json : {};
 	});
 
-	if (items.length === 1 && items[0].latchguardNotPerformed === true) {
+	if (notPerformed) {
 		return { kind: 'not_performed' };
 	}
 
