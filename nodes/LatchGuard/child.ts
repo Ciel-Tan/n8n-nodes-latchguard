@@ -49,7 +49,11 @@ function saysNotPerformed(json: unknown): boolean {
 }
 
 function isErrorItem(item: INodeExecutionData): boolean {
-	return Boolean(item?.error) || (isRecord(item?.json) && Boolean(item.json.error));
+	const error: unknown = item?.error ?? (isRecord(item?.json) ? item.json.error : undefined);
+	// An API that succeeded may answer with an empty list or object of errors.
+	return typeof error === 'object' && error !== null && !(error instanceof Error)
+		? Object.keys(error).length > 0
+		: Boolean(error);
 }
 
 export async function readChild(
@@ -74,9 +78,10 @@ export async function readChild(
 
 	const branches = Array.isArray(result.data) ? result.data : [];
 	const branch = branches[0];
+	const everyItem = branches.flatMap((each) => each ?? []);
 	const notPerformed =
-		Array.isArray(branch) && branch.length === 1 && saysNotPerformed(branch[0]?.json);
-	const failure = branches.flatMap((each) => each ?? []).find(isErrorItem);
+		everyItem.length === 1 && branch?.length === 1 && saysNotPerformed(everyItem[0]?.json);
+	const failure = everyItem.find(isErrorItem);
 	if (failure && !notPerformed) {
 		// With On Error set to continue, n8n ends the sub-workflow as a success and marks the item.
 		return { kind: 'failed', message: extractMessage(failure.error ?? failure.json.error) };

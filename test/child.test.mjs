@@ -213,6 +213,8 @@ test('readChild returns failed when an item on any output is marked as an error'
 
 	const fine = [
 		[[{ json: { paid: true, error: null } }]],
+		[[{ json: { paid: true, error: [] } }]],
+		[[{ json: { paid: true, error: {} } }]],
 		[[], [{ json: { skipped: true } }]],
 	];
 	for (const data of fine) {
@@ -229,4 +231,14 @@ test('readChild returns failed when an item on any output is marked as an error'
 		() => {},
 	);
 	assert.deepEqual(declined, { kind: 'not_performed' });
+
+	const both = await readChild(
+		async () => ({
+			executionId: '7',
+			data: [[{ json: { latchguardNotPerformed: true } }], [{ json: { error: 'timeout' } }]],
+		}),
+		'wf-1',
+		() => {},
+	);
+	assert.deepEqual(both, { kind: 'failed', message: 'timeout' });
 });

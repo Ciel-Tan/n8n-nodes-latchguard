@@ -356,7 +356,15 @@ function buildParentWorkflow({
 	};
 }
 
-function buildAiAgentWorkflow({ name, webhookPath, lgCred, openAiCred, childWorkflowId, action }) {
+function buildAiAgentWorkflow({
+	name,
+	webhookPath,
+	lgCred,
+	openAiCred,
+	childWorkflowId,
+	action,
+	agentVersion,
+}) {
 	return {
 		name,
 		settings: { executionOrder: 'v1' },
@@ -379,7 +387,7 @@ function buildAiAgentWorkflow({ name, webhookPath, lgCred, openAiCred, childWork
 				id: randomUUID(),
 				name: 'AI Agent',
 				type: '@n8n/n8n-nodes-langchain.agent',
-				typeVersion: 1.7,
+				typeVersion: agentVersion,
 				position: [280, 0],
 				parameters: {
 					promptType: 'define',
@@ -1290,83 +1298,89 @@ export const SCENARIOS = [
 		},
 	},
 
-	{
-		name: 'ai-agent-tool-replay',
-		description: 'AI Agent calls LatchGuard tool twice with same key: /pay 1, model reads result both times',
-		async run({ n8n, ledger, resources }) {
-			const webhookPath = 's17-ai-replay';
-			const parent = await n8n.createWorkflow(
-				buildAiAgentWorkflow({
-					name: 'S17 AI Agent Replay',
-					webhookPath,
-					lgCred: resources.lgCred,
-					openAiCred: resources.openAiCred,
-					childWorkflowId: resources.payChild.id,
-					action: 's17_ai_pay',
-				}),
-			);
-			await n8n.activateWorkflow(parent.id, parent.versionId);
+	// The first tells a node that it is a tool; the third, the default, runs it as an ordinary node.
+	...[1.7, 3.1].flatMap((agentVersion) => [
+		{
+			name: `ai-agent-${agentVersion}-tool-replay`,
+			description: 'AI Agent calls LatchGuard tool twice with same key: /pay 1, model reads result both times',
+			async run({ n8n, ledger, resources }) {
+				const webhookPath = `s17-ai-replay-${agentVersion}`;
+				const parent = await n8n.createWorkflow(
+					buildAiAgentWorkflow({
+						name: `S17 AI Agent Replay ${agentVersion}`,
+						webhookPath,
+						lgCred: resources.lgCred,
+						openAiCred: resources.openAiCred,
+						childWorkflowId: resources.payChild.id,
+						action: 's17_ai_pay',
+						agentVersion,
+					}),
+				);
+				await n8n.activateWorkflow(parent.id, parent.versionId);
 
-			const key = 'ai-s17-1';
-			ledger.clearLlmToolResults();
+				const key = `ai-s17-${agentVersion}`;
+				ledger.clearLlmToolResults();
 
-			const exec1 = await runWebhookAndWait(n8n, parent, webhookPath, {
-				prompt: JSON.stringify({ key }),
-			});
-			assert.equal(exec1.status, 'success', `AI Run 1 failed: ${getExecutionErrorText(exec1)}`);
+				const exec1 = await runWebhookAndWait(n8n, parent, webhookPath, {
+					prompt: JSON.stringify({ key }),
+				});
+				assert.equal(exec1.status, 'success', `AI Run 1 failed: ${getExecutionErrorText(exec1)}`);
 
-			const exec2 = await runWebhookAndWait(n8n, parent, webhookPath, {
-				prompt: JSON.stringify({ key }),
-			});
-			assert.equal(exec2.status, 'success', `AI Run 2 failed: ${getExecutionErrorText(exec2)}`);
+				const exec2 = await runWebhookAndWait(n8n, parent, webhookPath, {
+					prompt: JSON.stringify({ key }),
+				});
+				assert.equal(exec2.status, 'success', `AI Run 2 failed: ${getExecutionErrorText(exec2)}`);
 
-			assert.equal(ledger.payCount(key), 1);
-			const toolResults = ledger.getLlmToolResults();
-			assert.equal(toolResults.length, 2, `Expected 2 LLM tool results, got ${toolResults.length}`);
-			assert.match(toolResults[0].content, /"paid"\s*:\s*true/);
-			assert.match(toolResults[0].content, /"replayed"\s*:\s*false/);
-			assert.match(toolResults[1].content, /"paid"\s*:\s*true/);
-			assert.match(toolResults[1].content, /"replayed"\s*:\s*true/);
+				assert.equal(ledger.payCount(key), 1);
+				const toolResults = ledger.getLlmToolResults();
+				assert.equal(toolResults.length, 2, `Expected 2 LLM tool results, got ${toolResults.length}`);
+				assert.match(toolResults[0].content, /"paid"\s*:\s*true/);
+				assert.match(toolResults[0].content, /"replayed"\s*:\s*false/);
+				assert.match(toolResults[1].content, /"paid"\s*:\s*true/);
+				assert.match(toolResults[1].content, /"replayed"\s*:\s*true/);
 
-			return { pay: { [key]: ledger.payCount(key) } };
+				return { pay: { [key]: ledger.payCount(key) } };
+			},
 		},
-	},
 
-	{
-		name: 'ai-agent-tool-error',
-		description: 'AI Agent with failing sub-workflow receives readable error sentence, not empty string',
-		async run({ n8n, ledger, resources }) {
-			const webhookPath = 's18-ai-error';
-			const parent = await n8n.createWorkflow(
-				buildAiAgentWorkflow({
-					name: 'S18 AI Agent Error',
-					webhookPath,
-					lgCred: resources.lgCred,
-					openAiCred: resources.openAiCred,
-					childWorkflowId: resources.payChild.id,
-					action: 's18_ai_pay',
-				}),
-			);
-			await n8n.activateWorkflow(parent.id, parent.versionId);
+		{
+			name: `ai-agent-${agentVersion}-tool-error`,
+			description: 'AI Agent with failing sub-workflow receives readable error sentence, not empty string',
+			async run({ n8n, ledger, resources }) {
+				const webhookPath = `s18-ai-error-${agentVersion}`;
+				const parent = await n8n.createWorkflow(
+					buildAiAgentWorkflow({
+						name: `S18 AI Agent Error ${agentVersion}`,
+						webhookPath,
+						lgCred: resources.lgCred,
+						openAiCred: resources.openAiCred,
+						childWorkflowId: resources.payChild.id,
+						action: 's18_ai_pay',
+						agentVersion,
+					}),
+				);
+				await n8n.activateWorkflow(parent.id, parent.versionId);
 
-			const key = 'bad-ai-s18';
-			ledger.clearLlmToolResults();
+				const key = `bad-ai-s18-${agentVersion}`;
+				ledger.clearLlmToolResults();
 
-			const exec = await runWebhookAndWait(n8n, parent, webhookPath, {
-				prompt: JSON.stringify({ key }),
-			});
-			assert.equal(exec.status, 'success', `AI error run failed: ${getExecutionErrorText(exec)}`);
-			assert.equal(ledger.payCount(key), 1);
+				const exec = await runWebhookAndWait(n8n, parent, webhookPath, {
+					prompt: JSON.stringify({ key }),
+				});
+				assert.equal(exec.status, 'success', `AI error run failed: ${getExecutionErrorText(exec)}`);
+				assert.equal(ledger.payCount(key), 1);
 
-			const toolResults = ledger.getLlmToolResults();
-			assert.equal(toolResults.length, 1, `Expected 1 LLM tool result, got ${toolResults.length}`);
-			const content = toolResults[0].content.trim();
-			assert.ok(content.length > 0, 'Model received an empty tool result instead of an error sentence');
-			assert.match(content, /sub-workflow failed/i);
+				const toolResults = ledger.getLlmToolResults();
+				assert.equal(toolResults.length, 1, `Expected 1 LLM tool result, got ${toolResults.length}`);
+				const content = toolResults[0].content.trim();
+				assert.ok(content.length > 0, 'Model received an empty tool result instead of an error sentence');
+				assert.match(content, /sub-workflow failed/i);
+				assert.match(content, /Do not call this tool with another Key/);
 
-			return { pay: { [key]: ledger.payCount(key) } };
+				return { pay: { [key]: ledger.payCount(key) } };
+			},
 		},
-	},
+	]),
 
 	{
 		name: 'per-item-approval',

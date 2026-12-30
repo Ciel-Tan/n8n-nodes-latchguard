@@ -24,7 +24,7 @@ function createNodeContext(config = {}) {
 	const node = {
 		id: 'node-1',
 		name: 'LatchGuard',
-		type: 'n8n-nodes-latchguard.latchGuard',
+		type: config.nodeType ?? 'n8n-nodes-latchguard.latchGuard',
 		typeVersion: 1,
 		position: [0, 0],
 		parameters: {},
@@ -806,11 +806,38 @@ test('the fields that hold for the whole execution take no expression', () => {
 test('a blocked tool call tells the model not to try another Key', async () => {
 	for (const code of ['ERR_IDEMPOTENCY_CONFLICT', 'ERR_ACTION_REJECTED', 'ERR_OUTCOME_UNKNOWN']) {
 		const { context } = createNodeContext({
-			isToolExecution: true,
+			// AI Agent 1 says it is a tool call; AI Agent 3 runs the tool as an ordinary node.
+			...(code === 'ERR_ACTION_REJECTED'
+				? { isToolExecution: true }
+				: { nodeType: 'n8n-nodes-latchguard.latchGuardTool' }),
 			params: { action: 'refund', key: '1042', workflowId: { value: 'wf' } },
 			http: () => ({ statusCode: 409, body: { error: { code, message: 'Refused' } } }),
 		});
 		const [output] = await new LatchGuard().execute.call(context);
 		assert.match(output[0].json.error, /Do not call this tool with another Key/);
 	}
+});
+
+test('an option of the first item that cannot be read fails that item only, and never passes the batch on', async () => {
+	const { context, childCalls } = createNodeContext({
+		items: [{ json: { id: 'a' } }, { json: { id: 'b' } }],
+		continueOnFail: true,
+		params: {
+			action: 'charge',
+			key: (i) => ['a', 'b'][i],
+			workflowId: { value: 'wf-pay' },
+			options: (i) => {
+				if (i === 0) throw new Error("Referenced node doesn't exist");
+				return { maxSteps: 500 };
+			},
+		},
+		http: (req) => ({
+			statusCode: 200,
+			body: req.url.endsWith('/reserve') ? { actionId: 'act', decision: 'PROCEED' } : { ok: true },
+		}),
+	});
+	const [output] = await new LatchGuard().execute.call(context);
+	assert.equal(output[0].json.latchguard.code, 'BAD_INPUT');
+	assert.equal(output[1].json.latchguard.recorded, true);
+	assert.equal(childCalls.length, 1);
 });

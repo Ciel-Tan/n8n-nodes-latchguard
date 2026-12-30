@@ -3,7 +3,7 @@
 Run side-effect actions (charges, refunds, emails, webhooks) through [LatchGuard](https://latchguard.appswharf.com) so each action **runs once per key while LatchGuard remembers the key**.
 
 - **Works with the n8n nodes you already use** (Stripe, Gmail, HTTP Request, Slack, Postgres, and any other node) — your action executes directly inside an n8n sub-workflow instead of routing requests through a third-party proxy.
-- **Keep third-party API keys in n8n** — you do not hand Stripe, Gmail, or other service credentials to LatchGuard. LatchGuard receives the action name, the key, the details you choose to pass, the workflow and execution IDs, and the JSON your sub-workflow returns (turn off **Store Result** to keep that JSON in n8n).
+- **Keep third-party API keys in n8n** — you do not hand Stripe, Gmail, or other service credentials to LatchGuard. LatchGuard receives the action name, the key, the details you choose to pass, this node's options, the workflow and execution IDs, and the JSON your sub-workflow returns (turn off **Store Result** to keep that JSON in n8n).
 - **You pick the key** (such as an order ID or invoice ID), so two orders with identical payloads and different order IDs are distinct actions.
 
 When a webhook delivers twice, two executions overlap, a later node fails and someone clicks **Retry** on the main workflow, or an AI Agent calls the same tool twice, LatchGuard checks its ledger before running the sub-workflow and returns the saved JSON result instead of running the action again.
@@ -88,7 +88,8 @@ Webhook (order) -> LatchGuard: Run Once -> Respond to Webhook
 ### When the action fails
 
 - **Leave On Error at Stop Workflow** and the key is held under **Needs you** until someone answers whether the action happened. This is the safe default, because an error does not prove that nothing happened.
-- **If you set On Error to Continue,** LatchGuard treats an item that the sub-workflow returns with an `error` field as a failure. It cannot see an error that a later node removes, so end every error path in a **Stop and Error** node.
+- **Do not set On Error to Continue on the action node.** Some n8n nodes then pass their input on as if the action had worked, even with the error output connected, and LatchGuard records the failed action as done. Handle a declined payment from the service's normal answer instead (for the HTTP Request node, turn on **Never Error** and check the status code, and send every answer that does not prove a decline to a **Stop and Error** node).
+- **An item returned with a non-empty `error` field counts as a failure,** and holds the key.
 - **Only when it is certain that nothing happened** (a declined card, for example) let that path end with a single item `{ "latchguardNotPerformed": true }`. The same **Key** can then run again.
 - **After a definite decline, prefer a new Key** such as a payment attempt ID. Services like Stripe save their answer per `Idempotency-Key` and would return the same decline again.
 
@@ -99,7 +100,7 @@ Enable **Require Approval** under **Options** on the LatchGuard node, or configu
 - **Wait for Approval (Minutes):** Defaults to `5` (range `0`–`60`). Set `0` to open the approval request and fail immediately if you prefer asynchronous review.
 - **Batch approvals:** Items that need approval are set aside while other items run, so every approval request in the batch opens together and shares one wait deadline. Output items keep their original input order.
 - **Approving after timeout:** If the wait window expires before anyone responds, approve the request in LatchGuard and click **Retry** on the **main workflow**. An approved request remains claimable for your LatchGuard project's approval window (1 hour default, up to 24 hours, measured from the time it was approved).
-- **Context for reviewers:** Add key/value pairs under **Details** (such as `amount`, `currency`, or `customer_email`) so reviewers can inspect what they are approving. They see only the Key and the Details, so put the amount and the recipient there and have the sub-workflow read them from `$json.latchguard.details`. Then what runs is what was approved.
+- **Context for reviewers:** Add key/value pairs under **Details** (such as `amount`, `currency`, or `customer_email`) so reviewers can inspect what they are approving. They see the Action Name, the Key and the Details, not the rest of the item, so put the amount and the recipient there and have the sub-workflow read them from `$json.latchguard.details`. Then what runs is what was approved.
 - **Per item:** **Require Approval** accepts an expression, for example `={{ $json.amount > 100 }}`. It must give true or false for every item; an item where it gives nothing fails without running.
 
 ## Use it as an AI Agent tool
@@ -109,7 +110,7 @@ The node sets `usableAsTool: true` so you can attach it directly to an n8n **AI 
 1. Import and publish `examples/refund-order.json` (with execution saving disabled).
 2. Import `examples/refund-tool.json`, attach your **OpenAI API** and **LatchGuard API** credentials, and select the `Refund order` sub-workflow on the **Refund Order Tool** node.
 3. On the LatchGuard tool node, open **Settings** and set **On Error** to **Continue**. When an error is thrown by a tool node, n8n passes an empty string back to the model; with **On Error: Continue**, LatchGuard returns a readable error sentence explaining why the action was blocked or failed so the agent can react appropriately.
-4. Use `$fromAI(...)` expressions in **Key** and **Details** (for example `={{ $fromAI('key', 'Order ID to refund', 'string') }}`). Do not put text that the model writes into **Details**: worded differently the next time, it blocks the same job. Where you can, take the **Key** from data the model cannot change. Because AI tool calls do not include parent workflow fields, your sub-workflow should read `$json.latchguard.key` and `$json.latchguard.details`.
+4. Use a `$fromAI(...)` expression in **Key** (for example `={{ $fromAI('key', 'Order ID to refund', 'string') }}`), and in **Details** only for exact values such as an amount. A text that the model writes is worded differently the next time, and then blocks the same job. Where you can, take the **Key** from data the model cannot change. Because AI tool calls do not include parent workflow fields, your sub-workflow should read `$json.latchguard.key` and `$json.latchguard.details`.
 
 If an agent attempts the exact same action and arguments three times within one execution, LatchGuard's loop breaker stops the run.
 

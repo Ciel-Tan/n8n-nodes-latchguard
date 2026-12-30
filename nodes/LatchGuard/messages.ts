@@ -142,7 +142,7 @@ const MESSAGES: Readonly<Record<string, MessageTemplate>> = {
 	BAD_INPUT: {
 		message: 'Invalid input for this item.',
 		description:
-			'Fix the Action Name, Key, Workflow, or Details for this item and run the workflow again.',
+			'Fix the Action Name, Key, Workflow, Details, or Options for this item and run the workflow again.',
 	},
 };
 

@@ -29,6 +29,8 @@ import { errorOf, type ErrorOutcome } from './messages';
 const DEFAULT_BASE_URL = 'https://latchguard-api.appswharf.com';
 const SLEEP_CHUNK_MS = 1_000;
 const HTTP_TIMEOUT_MS = 10_000;
+const NO_OTHER_KEY =
+	' Do not call this tool with another Key for the same job. Tell the user what happened.';
 
 function isPlainObject(value: unknown): value is Json {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -53,7 +55,7 @@ function buildErrorOutput(
 		return {
 			json: {
 				// Read by a model, which would otherwise try the same action under another Key.
-				error: `${outcome.message} ${outcome.description} Do not call this tool with another Key for the same job. Tell the user what happened.`,
+				error: `${outcome.message} ${outcome.description}${outcome.code === 'BAD_INPUT' ? '' : NO_OTHER_KEY}`,
 				latchguard: {
 					key,
 					code: outcome.code,
@@ -276,9 +278,12 @@ export class LatchGuard implements INodeType {
 			return [[]];
 		}
 
-		const isTool = typeof this.isToolExecution === 'function' && this.isToolExecution();
-		const keepGoing = this.continueOnFail() || isTool;
 		const node = this.getNode();
+		// AI Agent 3 runs a tool as an ordinary node: there only the type, "latchGuardTool", tells.
+		const isTool =
+			node.type.endsWith('Tool') ||
+			(typeof this.isToolExecution === 'function' && this.isToolExecution());
+		const keepGoing = this.continueOnFail() || isTool;
 
 		const rawExecutionId =
 			typeof this.getExecutionId === 'function' ? this.getExecutionId() : undefined;
@@ -292,11 +297,6 @@ export class LatchGuard implements INodeType {
 				? parentWorkflow.id
 				: 'unknown';
 
-		const readOptions = (itemIndex: number): Json => {
-			const options = this.getNodeParameter('options', itemIndex, {});
-			return isPlainObject(options) ? options : {};
-		};
-
 		const unpark = (): void => {
 			// Design §4: clear waitTill that n8n copies from a paused sub-workflow onto the
 			// parent execution; otherwise Retry skips this node and treats every item as succeeded.
@@ -306,6 +306,8 @@ export class LatchGuard implements INodeType {
 			}
 		};
 
+		let approvalWaitMs = 0;
+		let maxSteps = 1;
 		const itemKeys: string[] = [];
 		const jobs: Array<Job | Outcome> = [];
 
@@ -319,7 +321,15 @@ export class LatchGuard implements INodeType {
 
 				const action = readAction(this.getNodeParameter('action', i));
 				const childWorkflowId = readWorkflowId(this.getNodeParameter('workflowId', i));
-				const options = readOptions(i);
+				const rawOptions: unknown = this.getNodeParameter('options', i, {});
+				const options: Json = isPlainObject(rawOptions) ? rawOptions : {};
+				// The same for every item: these two fields take no expression. Read in here because an
+				// error outside the loop would, with On Error set to continue, pass all items on as done.
+				approvalWaitMs =
+					readNumber(options, 'approvalWaitMinutes', 'Wait for Approval', 5, 0, 60) * 60_000;
+				maxSteps = Math.floor(
+					readNumber(options, 'maxSteps', 'Max Steps per Execution', 10_000, 1),
+				);
 				const rawDetails: unknown = this.getNodeParameter('details', i, {});
 				const detailRows =
 					isPlainObject(rawDetails) && Array.isArray(rawDetails.items)
@@ -430,15 +440,10 @@ export class LatchGuard implements INodeType {
 			}
 		};
 
-		// These two hold for the whole execution, so their fields take no expression.
-		const nodeOptions = readOptions(0);
 		const settings: Settings = {
 			runId: `n8n:${parentWorkflowId}:${executionId ?? randomUUID()}`,
-			approvalWaitMs:
-				readNumber(nodeOptions, 'approvalWaitMinutes', 'Wait for Approval', 5, 0, 60) * 60_000,
-			maxSteps: Math.floor(
-				readNumber(nodeOptions, 'maxSteps', 'Max Steps per Execution', 10_000, 1),
-			),
+			approvalWaitMs,
+			maxSteps,
 			keepGoing,
 		};
 
