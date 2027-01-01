@@ -1,6 +1,6 @@
 {
 	"name": "n8n-nodes-latchguard",
-	"version": "0.0.1",
+	"version": "0.1.0",
 	"description": "Run an action once per key: no duplicate charges or emails when a workflow is retried.",
 	"license": "MIT",
 	"homepage": "https://latchguard.appswharf.com",
