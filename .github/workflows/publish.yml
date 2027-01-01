@@ -1,0 +1,78 @@
+# Publishes this n8n community node package to npm on every version tag push
+# using npm OIDC Trusted Publishing with provenance attestation.
+# Based on `n8n-node release --init-workflow` (token auth removed; OIDC only).
+
+name: Publish
+
+on:
+  push:
+    tags:
+      - '*.*.*'
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history so git merge-base can confirm the tagged commit is on main.
+          fetch-depth: 0
+
+      # Omit registry-url and cache: setting registry-url writes an authToken line to
+      # .npmrc that breaks npm 11 OIDC Trusted Publishing.
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+
+      - name: Verify tag matches package.json and commit is on main
+        run: |
+          node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            import { readFileSync } from "node:fs";
+
+            const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+            const ref = process.env.GITHUB_REF_NAME || "";
+            const normalized = ref.startsWith("v") ? ref.slice(1) : ref;
+            if (!pkg.version || normalized !== pkg.version) {
+              console.error(`Tag "${ref}" does not match package.json version "${pkg.version}"`);
+              process.exit(1);
+            }
+
+            execFileSync("git", ["fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main"], {
+              stdio: "inherit",
+            });
+            execFileSync("git", ["merge-base", "--is-ancestor", "HEAD", "origin/main"], {
+              stdio: "inherit",
+            });
+          '
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Run E2E tests against real n8n
+        run: npm run e2e
+
+      - name: Release
+        # In GitHub Actions, `n8n-node release` runs lint, build, and `npm publish`
+        # with RELEASE_MODE=true and NPM_CONFIG_PROVENANCE=true via OIDC.
+        run: npm run release
